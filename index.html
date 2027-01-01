@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com https://*.trycloudflare.com; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>목소리 서재</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f3ea;color:#172f29;font:16px/1.6 system-ui,sans-serif;word-break:keep-all}main{width:min(710px,92%);margin:7vh auto}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #c7cec5;padding-bottom:16px}b{letter-spacing:2px;font-size:14px}#state{font-size:14px;color:#52695e}h1{font:700 clamp(32px,6vw,48px)/1.3 Batang,serif;letter-spacing:-2px;margin:46px 0 22px}section{background:#fffefa;border:1px solid #deded4;border-radius:20px;padding:clamp(18px,4vw,32px)}textarea{font:inherit;font-size:21px;line-height:1.8;width:100%;height:165px;border:0;background:none;color:inherit;resize:vertical;margin:18px 0}textarea:focus{outline:2px solid #83ab9a;outline-offset:5px}button,a{font:inherit;font-weight:600;cursor:pointer;border:0;background:#175848;color:white;padding:13px 26px;border-radius:40px;text-decoration:none}button:disabled{opacity:.45;cursor:default}a{padding:8px 18px}small,footer{color:#53645f;font-size:14px}#msg{margin:16px 0 0;color:#93431b}#msg:empty{display:none}audio{width:100%;margin:20px 0 10px}footer{margin-top:22px}svg{vertical-align:middle;margin-right:9px}#result{margin-top:18px}label{font-weight:600}
+</style>
+<main><header><b><svg width="34" height="32" viewBox="0 0 34 32" stroke="#176151" stroke-width="3" stroke-linecap="round"><path d="M2 13v6M8 8v16M14 2v28M20 10v12M26 6v20M32 13v6"/></svg>목소리 서재</b><span id="state">연결 확인 중</span></header>
+<h1>내 목소리로 읽기</h1>
+<section><div class="row"><label for="text">낭독할 문장</label><small id="count"></small></div>
+<textarea id="text" maxlength="80" placeholder="한두 문장을 입력하세요.">창문을 열자, 밤새 내린 비에 젖은 나무 냄새가 방 안으로 들어왔다.</textarea>
+<div class="row"><small>차분한 낭독 · WAV 24 kHz</small><button id="go" disabled>음성 만들기</button></div>
+<p id="msg" role="status"></p></section>
+<section id="result" hidden><div class="row"><strong>생성된 음성</strong><a id="save" download="narration.wav">WAV 저장</a></div><audio controls id="player"></audio></section>
+<footer><span>개인 음성 모델</span><span id="ver"></span></footer></main>
+<script>const el=id=>document.getElementById(id), t=el('text'),go=el('go'),msg=el('msg'),state=el('state'),p=el('player');
+const secret=location.hash.slice(1),enc=s=>new TextEncoder().encode(s),merge=(a,b)=>new Uint8Array([...a,...b]);
+let ready=false,busy=false,url,key,host;
+function update(){el('count').textContent=t.value.length+' / 80';go.disabled=busy||!ready||!t.value.trim()}
+t.oninput=update;update();
+async function unpack(raw,ad){return crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(0,12),additionalData:ad},key,raw.slice(12))}
+async function route(){
+ const r=await fetch('https://api.github.com/repos/MorganLee0108/voice-studio-route/contents/address.txt?ref=main',{headers:{Accept:'application/vnd.github.raw+json'},cache:'no-store',signal:AbortSignal.timeout(12000)});
+ if(!r.ok)throw Error();
+ const raw=Uint8Array.from(atob((await r.text()).trim()),c=>c.charCodeAt(0));
+ const h=new TextDecoder().decode(await unpack(raw,enc('route')));
+ if(!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(h))throw Error();
+ return h
+}
+async function connect(){
+ if(!/^[0-9a-f]{64}$/.test(secret)){state.textContent='비공개';msg.textContent='접속 키가 포함된 개인 링크로 열어 주세요.';return}
+ try{key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),v=>parseInt(v,16)),'AES-GCM',false,['encrypt','decrypt']);host=await route();ready=true;state.textContent='● 개인 링크 확인됨';update()}
+ catch{state.textContent='연결 확인 실패';msg.textContent='개인 링크를 확인한 뒤 잠시 후 새로고침해 주세요.'}
+}
+go.onclick=async()=>{busy=true;update();el('result').hidden=true;p.pause();t.readOnly=true;const start=Date.now(),tick=()=>go.textContent='생성 중 · '+Math.floor((Date.now()-start)/1000)+'초';tick();let timer=setInterval(tick,1000);msg.textContent='';
+try{
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const packet=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc('request')},key,enc(JSON.stringify({time:Date.now()/1000,text:t.value.trim()})));
+ const r=await fetch(host+'/voice',{method:'POST',body:merge(iv,new Uint8Array(packet)),headers:{'Content-Type':'application/octet-stream'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(115000)});
+ if(!r.ok){msg.textContent=r.status===409?'다른 문장을 생성하고 있습니다. 잠시 후 다시 시도해 주세요.':r.status===403?'컴퓨터 날짜와 시간을 확인해 주세요.':r.status>=500?'서버가 응답하지 않습니다. 잠시 후 새로고침해 주세요.':'문장을 조금 더 짧게 입력해 주세요.';return}
+ const data=await unpack(new Uint8Array(await r.arrayBuffer()),merge(enc('response'),iv));
+ el('ver').textContent='버전 '+r.headers.get('X-Voice-Version');
+ let blob=new Blob([data],{type:'audio/wav'});if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);p.src=el('save').href=url;el('result').hidden=false;p.play().catch(()=>{})}catch{msg.textContent='연결을 확인한 후 새로고침해 주세요.'}finally{clearInterval(timer);busy=false;t.readOnly=false;go.textContent='음성 만들기';update()}}
+connect()
+</script></html>
