@@ -13,33 +13,36 @@
 <div class="row"><small>차분한 낭독 · WAV 24 kHz</small><button id="go" disabled>음성 만들기</button></div>
 <p id="msg" role="status"></p></section>
 <section id="result" hidden><div class="row"><strong>생성된 음성</strong><a id="save" download="narration.wav">WAV 저장</a></div><audio controls id="player"></audio></section>
-<footer><span>개인 음성 모델</span><span id="ver"></span></footer></main>
+<footer><span>AI 합성 음성</span><span id="ver"></span></footer></main>
 <script>const el=id=>document.getElementById(id), t=el('text'),go=el('go'),msg=el('msg'),state=el('state'),p=el('player');
-const secret=location.hash.slice(1),enc=s=>new TextEncoder().encode(s),merge=(a,b)=>new Uint8Array([...a,...b]);
-let ready=false,busy=false,url,key,host;
+if(location.hash)history.replaceState(null,'',location.pathname);
+const enc=s=>new TextEncoder().encode(s),merge=(a,b)=>new Uint8Array([...a,...b]);
+let ready=false,busy=false,url,key,host,wrapped;
 function update(){el('count').textContent=t.value.length+' / 80';go.disabled=busy||!ready||!t.value.trim()}
 t.oninput=update;update();
 async function unpack(raw,ad){return crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(0,12),additionalData:ad},key,raw.slice(12))}
 async function route(){
  const r=await fetch('https://api.github.com/repos/MorganLee0108/voice-studio-route/contents/address.txt?ref=main',{headers:{Accept:'application/vnd.github.raw+json'},cache:'no-store',signal:AbortSignal.timeout(12000)});
  if(!r.ok)throw Error();
- const raw=Uint8Array.from(atob((await r.text()).trim()),c=>c.charCodeAt(0));
- const h=new TextDecoder().decode(await unpack(raw,enc('route')));
+ const {host:h,pub}=await r.json();
+ const rsa=await crypto.subtle.importKey('spki',Uint8Array.from(atob(pub),c=>c.charCodeAt(0)),{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
+ const session=crypto.getRandomValues(new Uint8Array(32));
+ wrapped=new Uint8Array(await crypto.subtle.encrypt({name:'RSA-OAEP'},rsa,session));
+ key=await crypto.subtle.importKey('raw',session,'AES-GCM',false,['encrypt','decrypt']);
  if(!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(h))throw Error();
  return h
 }
 async function connect(){
- if(!/^[0-9a-f]{64}$/.test(secret)){state.textContent='비공개';msg.textContent='접속 키가 포함된 개인 링크로 열어 주세요.';return}
- try{key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),v=>parseInt(v,16)),'AES-GCM',false,['encrypt','decrypt']);host=await route();ready=true;state.textContent='● 개인 링크 확인됨';update()}
- catch{state.textContent='연결 확인 실패';msg.textContent='개인 링크를 확인한 뒤 잠시 후 새로고침해 주세요.'}
+ try{host=await route();ready=true;state.textContent='● 공개 음성 합성';update()}
+ catch{state.textContent='연결 확인 실패';msg.textContent='잠시 후 새로고침해 주세요.'}
 }
 go.onclick=async()=>{busy=true;update();el('result').hidden=true;p.pause();t.readOnly=true;const start=Date.now(),tick=()=>go.textContent='생성 중 · '+Math.floor((Date.now()-start)/1000)+'초';tick();let timer=setInterval(tick,1000);msg.textContent='';
 try{
  let job,data;for(;;){
  const iv=crypto.getRandomValues(new Uint8Array(12));
  const packet=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc('request')},key,enc(JSON.stringify({time:Date.now()/1000,job,text:job?undefined:t.value.trim()})));
- const r=await fetch(host+'/voice',{method:'POST',body:merge(iv,new Uint8Array(packet)),headers:{'Content-Type':'application/octet-stream'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(115000)});
- if(!r.ok){msg.textContent=r.status===409?'다른 문장을 생성하고 있습니다. 잠시 후 다시 시도해 주세요.':r.status===403?'컴퓨터 날짜와 시간을 확인해 주세요.':r.status>=500?'서버가 응답하지 않습니다. 잠시 후 새로고침해 주세요.':'문장을 조금 더 짧게 입력해 주세요.';return}
+ const r=await fetch(host+'/voice',{method:'POST',body:merge(wrapped,merge(iv,new Uint8Array(packet))),headers:{'Content-Type':'application/octet-stream'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(115000)});
+ if(!r.ok){msg.textContent=r.status===409?'다른 문장을 생성하고 있습니다. 잠시 후 다시 시도해 주세요.':r.status===403?'페이지를 새로고침해 주세요.':r.status>=500?'서버가 응답하지 않습니다. 잠시 후 새로고침해 주세요.':'문장을 조금 더 짧게 입력해 주세요.';return}
  data=await unpack(new Uint8Array(await r.arrayBuffer()),merge(enc('response'),iv));
  if(r.status===202){if(!job)job=new TextDecoder().decode(data);if(Date.now()-start>890000)throw Error();await new Promise(resolve=>setTimeout(resolve,3000));continue}
  el('ver').textContent='버전 '+r.headers.get('X-Voice-Version');break}
